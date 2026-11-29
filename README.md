@@ -69,8 +69,7 @@ Instalador (opcional) / Installer (optional): compilá `installer/FableForge_Set
 
 ## Créditos / Credits
 
-Construido sobre [egui / eframe](https://github.com/emilk/egui). Código propio; sin código copiado de PhotoCraft (craft-libs). / Original code; no code copied from PhotoCraft (craft-libs).
-
+Construido sobre [egui / eframe](https://github.com/emilk/egui). Código propio. / Original code.
 ## Licencia / License
 
 MIT © 2026 RichiDeev — ver / see [`LICENSE`](LICENSE).
