@@ -34,6 +34,9 @@ pub struct Zone {
     /// Altura / relieve (0–1): colinas y montañas proyectan sombra según la hora del día.
     #[serde(default)]
     pub relief: f32,
+    /// Ficha de Entidades vinculada (`<categoría>/<id>`).
+    #[serde(default)]
+    pub entity: Option<String>,
 }
 
 impl Zone {
@@ -100,6 +103,50 @@ pub fn contains(poly: &[Pos2], p: Pos2) -> bool {
 }
 
 /// Arista más cercana a `p`: `(índice donde insertar el nuevo vértice, punto, distancia)`.
+/// Recorta un polígono contra un rectángulo (Sutherland–Hodgman).
+pub fn clip_polygon(poly: &[Pos2], r: egui::Rect) -> Vec<Pos2> {
+    type Inside = fn(Pos2, egui::Rect) -> bool;
+    type Cross = fn(Pos2, Pos2, egui::Rect) -> Pos2;
+    let edges: [(Inside, Cross); 4] = [
+        (
+            |p, r| p.x >= r.min.x,
+            |a, b, r| pos2(r.min.x, a.y + (b.y - a.y) * (r.min.x - a.x) / (b.x - a.x)),
+        ),
+        (
+            |p, r| p.x <= r.max.x,
+            |a, b, r| pos2(r.max.x, a.y + (b.y - a.y) * (r.max.x - a.x) / (b.x - a.x)),
+        ),
+        (
+            |p, r| p.y >= r.min.y,
+            |a, b, r| pos2(a.x + (b.x - a.x) * (r.min.y - a.y) / (b.y - a.y), r.min.y),
+        ),
+        (
+            |p, r| p.y <= r.max.y,
+            |a, b, r| pos2(a.x + (b.x - a.x) * (r.max.y - a.y) / (b.y - a.y), r.max.y),
+        ),
+    ];
+    let mut out = poly.to_vec();
+    for (inside, cross) in edges {
+        if out.is_empty() {
+            break;
+        }
+        let input = std::mem::take(&mut out);
+        for i in 0..input.len() {
+            let (cur, prev) = (input[i], input[(i + input.len() - 1) % input.len()]);
+            match (inside(cur, r), inside(prev, r)) {
+                (true, true) => out.push(cur),
+                (true, false) => {
+                    out.push(cross(prev, cur, r));
+                    out.push(cur);
+                }
+                (false, true) => out.push(cross(prev, cur, r)),
+                (false, false) => {}
+            }
+        }
+    }
+    out
+}
+
 pub fn nearest_edge(poly: &[Pos2], p: Pos2) -> Option<(usize, Pos2, f32)> {
     let n = poly.len();
     let mut best: Option<(usize, Pos2, f32)> = None;
@@ -306,6 +353,34 @@ pub fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_polygon_cuts_to_rect() {
+        let sq = [
+            pos2(-50.0, -50.0),
+            pos2(150.0, -50.0),
+            pos2(150.0, 150.0),
+            pos2(-50.0, 150.0),
+        ];
+        let r = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+        let c = clip_polygon(&sq, r);
+        assert!((signed_area(&c).abs() - 10_000.0).abs() < 1.0);
+        let far = [pos2(300.0, 300.0), pos2(400.0, 300.0), pos2(400.0, 400.0)];
+        assert!(clip_polygon(&far, r).is_empty());
+    }
+
+    #[test]
+    fn zone_entity_defaults_and_roundtrips() {
+        let old = r#"{"id":1,"name":"Z","points":[[0.0,0.0]],"color":[1,2,3]}"#;
+        let z: Zone = serde_json::from_str(old).unwrap();
+        assert!(z.entity.is_none());
+        let z2 = Zone {
+            entity: Some("personajes/ab".into()),
+            ..z
+        };
+        let back: Zone = serde_json::from_str(&serde_json::to_string(&z2).unwrap()).unwrap();
+        assert_eq!(back.entity.as_deref(), Some("personajes/ab"));
+    }
 
     fn l_shape() -> Vec<Pos2> {
         vec![

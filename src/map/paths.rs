@@ -498,8 +498,11 @@ impl Look {
         }
     }
 
+    /// Trazos de cinta continua (sin cortes en los codos): caminos de tierra y ríos.
     fn soft(&self) -> bool {
-        self.kind == PathKind::Camino && self.material == Material::Tierra && !self.dashed
+        !self.dashed
+            && (self.kind == PathKind::Rio
+                || (self.kind == PathKind::Camino && self.material == Material::Tierra))
     }
 }
 
@@ -656,7 +659,16 @@ pub fn paint(
         // El borde de tierra es sutil.
         // Opaco y mezclado con el relleno: dos bordes que se cruzan no se oscurecen entre sí.
         let ink = if look.soft() {
-            mix(fill, ink, 0.55)
+            // Los ríos llevan un borde más suave para fundirse con el terreno y los cruces.
+            mix(
+                fill,
+                ink,
+                if look.kind == PathKind::Rio {
+                    0.4
+                } else {
+                    0.55
+                },
+            )
         } else {
             ink
         };

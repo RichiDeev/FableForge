@@ -1,10 +1,10 @@
 ; installer/FableForge_Setup.iss
 ; Compilar con Inno Setup 6:  ISCC.exe installer\FableForge_Setup.iss
-; Antes: cargo build --release   (genera target\release\FableForge.exe)
+; Antes: cargo build --release   (genera target\release\FableForge.exe con el ícono incrustado)
 
 #define MyAppName      "FableForge"
 #define MyAppVersion   "0.1.0"
-#define MyAppPublisher "FableForge"
+#define MyAppPublisher "RichiDeev"
 #define MyAppExeName   "FableForge.exe"
 
 [Setup]
@@ -23,6 +23,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile=..\assets\app_icon\FableForge-app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog

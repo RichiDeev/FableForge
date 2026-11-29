@@ -21,6 +21,8 @@ pub struct Dashboard {
     create: Option<CreateForm>,
     load: Option<Vec<StorySummary>>,
     notice: Option<String>,
+    /// Historia pendiente de confirmar su borrado (ruta, título).
+    confirm_delete: Option<(PathBuf, String)>,
     /// Autor por defecto de las historias nuevas (perfil de autor).
     pub author: String,
 }
@@ -55,6 +57,21 @@ impl Dashboard {
                 }
             }
         });
+
+        ui.add_space(18.0);
+        if ui
+            .add(Button::new(tr("Abrir Proyecto de Ejemplo")).min_size(Vec2::new(0.0, 32.0)))
+            .on_hover_text(tr(
+                "Genera un mundo de demostración completo para explorar la app.",
+            ))
+            .clicked()
+        {
+            self.notice = None;
+            match crate::demo::open_or_create(root, crate::i18n::language()) {
+                Ok(s) => opened = Some(s),
+                Err(e) => self.notice = Some(e),
+            }
+        }
 
         match clicked {
             Some(0) => {
@@ -213,6 +230,9 @@ impl Dashboard {
         let items = self.load.as_ref()?;
         let mut chosen: Option<PathBuf> = None;
         let mut cancel = false;
+        let mut ask_delete: Option<(PathBuf, String)> = None;
+        let mut do_delete = false;
+        let mut cancel_delete = false;
 
         let modal = Modal::new(Id::unique("load_story_modal")).show(ctx, |ui| {
             ui.set_width(500.0);
@@ -229,7 +249,35 @@ impl Dashboard {
             );
             ui.add_space(12.0);
 
-            if items.is_empty() {
+            if let Some((_, title)) = &self.confirm_delete {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(trf("¿Eliminar «{}» y todos sus archivos?", &[title])).size(15.0),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Se borrará la carpeta completa del disco. No se puede deshacer.",
+                    ))
+                    .size(12.5)
+                    .color(Color32::from_rgb(0xB0, 0x4A, 0x3A)),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(Button::new(tr("Eliminar")).min_size(Vec2::new(100.0, 32.0)))
+                        .clicked()
+                    {
+                        do_delete = true;
+                    }
+                    if ui
+                        .add(Button::new(tr("Cancelar")).min_size(Vec2::new(100.0, 32.0)))
+                        .clicked()
+                    {
+                        cancel_delete = true;
+                    }
+                });
+            } else if items.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new(tr("No se encontraron historias en esta carpeta."))
@@ -242,8 +290,12 @@ impl Dashboard {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for item in items {
-                            if story_row(ui, item).clicked() {
+                            let (open, del) = story_row(ui, item);
+                            if open {
                                 chosen = Some(item.path.clone());
+                            }
+                            if del {
+                                ask_delete = Some((item.path.clone(), item.title.clone()));
                             }
                             ui.add_space(6.0);
                         }
@@ -261,7 +313,27 @@ impl Dashboard {
             });
         });
         if modal.should_close() {
-            cancel = true;
+            if self.confirm_delete.is_some() {
+                cancel_delete = true;
+            } else {
+                cancel = true;
+            }
+        }
+
+        if ask_delete.is_some() {
+            self.confirm_delete = ask_delete;
+        }
+        if cancel_delete {
+            self.confirm_delete = None;
+        }
+        if do_delete {
+            if let Some((path, _)) = self.confirm_delete.take() {
+                if let Err(e) = crate::storage::delete_story_dir(root, &path) {
+                    self.notice = Some(e);
+                }
+                self.load = Some(story::scan(root));
+            }
+            return None;
         }
 
         if let Some(path) = chosen {
@@ -282,7 +354,8 @@ impl Dashboard {
     }
 }
 
-fn story_row(ui: &mut Ui, item: &StorySummary) -> Response {
+/// Devuelve (abrir, borrar).
+fn story_row(ui: &mut Ui, item: &StorySummary) -> (bool, bool) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
     let v = ui.visuals();
@@ -298,13 +371,23 @@ fn story_row(ui: &mut Ui, item: &StorySummary) -> Response {
     };
     let text = v.widgets.noninteractive.fg_stroke.color;
     let weak = v.weak_text_color();
+    let del_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 24.0, rect.center().y),
+        Vec2::splat(30.0),
+    );
+    let del = ui
+        .interact(del_rect, resp.id.with("del"), Sense::click())
+        .on_hover_text(tr("Eliminar historia"));
 
     let p = ui.painter();
     let r = CornerRadius::same(6);
     p.rect_filled(rect, r, fill);
     p.rect_stroke(rect, r, Stroke::new(1.0, stroke), StrokeKind::Inside);
 
-    let clip = p.with_clip_rect(rect.shrink2(Vec2::new(12.0, 0.0)));
+    let clip = p.with_clip_rect(egui::Rect::from_min_max(
+        rect.min + Vec2::new(12.0, 0.0),
+        egui::pos2(rect.right() - 150.0, rect.bottom()),
+    ));
     clip.text(
         rect.left_top() + Vec2::new(14.0, 11.0),
         Align2::LEFT_TOP,
@@ -329,17 +412,32 @@ fn story_row(ui: &mut Ui, item: &StorySummary) -> Response {
     );
     if let Some(t) = item.modified {
         p.text(
-            rect.right_center() - Vec2::new(14.0, 0.0),
+            rect.right_center() - Vec2::new(52.0, 0.0),
             Align2::RIGHT_CENTER,
             story::format_date(t),
             FontId::proportional(12.5),
             weak,
         );
     }
-    if resp.hovered() {
+    let danger = Color32::from_rgb(0xB0, 0x4A, 0x3A);
+    if del.hovered() {
+        ui.painter()
+            .rect_filled(del_rect, CornerRadius::same(5), v_faint(ui));
+    }
+    icons::paint(
+        ui,
+        Icon::Trash,
+        del_rect.shrink(7.0),
+        if del.hovered() { danger } else { weak },
+    );
+    if resp.hovered() || del.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp
+    (resp.clicked() && !del.hovered(), del.clicked())
+}
+
+fn v_faint(ui: &Ui) -> Color32 {
+    ui.visuals().faint_bg_color
 }
 
 /// Tarjeta editorial: zona de icono, título centrado y descripción.

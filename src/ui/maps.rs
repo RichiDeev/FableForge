@@ -175,6 +175,13 @@ impl Rng {
     }
 }
 
+/// Vértices originales de un elemento vectorial que se arrastra entero.
+enum BodyOrig {
+    Path(u64, Vec<[f32; 2]>),
+    Zone(u64, Vec<[f32; 2]>),
+    Region(u64, Vec<[f32; 2]>),
+}
+
 enum Hit {
     Asset(u64),
     Path(u64),
@@ -235,6 +242,8 @@ struct OpenMap {
     multi: Vec<u64>,
     /// Arrastre de grupo: puntero inicial (mundo) y posición original de cada asset.
     group_drag: Option<(Pos2, Vec<(u64, [f32; 2])>)>,
+    /// Arrastre de un trazo / zona / región completo: puntero inicial y vértices originales.
+    body_drag: Option<(Pos2, BodyOrig)>,
     /// Selección por recuadro: esquina inicial (mundo) y selección previa (con Ctrl).
     marquee: Option<(Pos2, Vec<u64>)>,
     region_drag: Option<(u64, usize)>,
@@ -272,6 +281,12 @@ struct OpenMap {
     nav: Option<Nav>,
     /// Otros mapas de la historia: (nombre de archivo, nombre visible).
     others: Vec<(String, String)>,
+    /// Fichas de Entidades: (`categoría/id`, nombre, categoría) para vincular zonas.
+    entities: Vec<(String, String, String)>,
+    /// Ficha que el usuario pidió abrir desde una zona (`categoría/id`).
+    open_entity: Option<String>,
+    entities_at: f64,
+    links: crate::ui::links::LinkEditor,
     /// Pedido de enfoque (rectángulo del mundo) y animación en curso.
     focus_req: Option<Rect>,
     focus: Option<Focus>,
@@ -389,6 +404,8 @@ pub struct MapsView {
     error: Option<String>,
     /// Ruta de mapas anidados recorrida hasta el actual (ancestros, del más lejano al más cercano).
     trail: Vec<(PathBuf, String)>,
+    /// Mapa (y zona) a abrir al mostrar la vista (búsqueda global).
+    pub pending: Option<(PathBuf, Option<u64>)>,
 }
 
 impl Default for MapsView {
@@ -403,6 +420,7 @@ impl Default for MapsView {
             delete: None,
             error: None,
             trail: Vec::new(),
+            pending: None,
         }
     }
 }
@@ -440,6 +458,25 @@ impl MapsView {
         self.refresh();
     }
 
+    /// Ficha de Entidades pedida desde una zona (`categoría/id`), si hay una.
+    pub fn take_entity_request(&mut self) -> Option<String> {
+        self.open.as_mut().and_then(|om| om.open_entity.take())
+    }
+
+    /// Zonas del mapa abierto: (ruta del mapa, nombre del mapa, [(id, nombre)]).
+    pub fn zone_index(&self) -> Option<(PathBuf, String, Vec<(u64, String)>)> {
+        let om = self.open.as_ref()?;
+        Some((
+            om.path.clone(),
+            om.doc.name.clone(),
+            om.doc
+                .zones
+                .iter()
+                .map(|z| (z.id, z.name.clone()))
+                .collect(),
+        ))
+    }
+
     pub fn flush(&mut self) {
         if let Some(om) = self.open.as_mut() {
             if om.auto.dirty {
@@ -471,6 +508,7 @@ impl MapsView {
                     None => TerrainBuffer::new(doc.size),
                 };
                 let me = file_name(path);
+                let root_for_entities = root.clone();
                 let others = document::list_maps(&root)
                     .into_iter()
                     .map(|m| (file_name(&m.path), m.name))
@@ -492,6 +530,7 @@ impl MapsView {
                     sel_region: None,
                     multi: Vec::new(),
                     group_drag: None,
+                    body_drag: None,
                     marquee: None,
                     region_drag: None,
                     region_draft: Vec::new(),
@@ -532,6 +571,10 @@ impl MapsView {
                     rename: None,
                     nav: None,
                     others,
+                    entities: entity_index(&root_for_entities),
+                    open_entity: None,
+                    links: Default::default(),
+                    entities_at: 0.0,
                     focus_req: None,
                     focus: None,
                 });
@@ -593,7 +636,26 @@ impl MapsView {
         if self.root.as_deref() != Some(story.path.as_path()) {
             self.reset(story);
         }
+        if let Some((path, zone)) = self.pending.take() {
+            self.trail.clear();
+            if self.open.as_ref().is_none_or(|o| o.path != path) {
+                self.open_map(&path);
+            }
+            if let (Some(om), Some(z)) = (self.open.as_mut(), zone) {
+                if om.doc.zone(z).is_some() {
+                    om.select(Some(Hit::Zone(z)));
+                    om.focus_req = om.doc.zone(z).map(zone_rect);
+                    self.side_tab = SideTab::Herramienta;
+                }
+            }
+        }
         if let Some(om) = self.open.as_mut() {
+            // Con una zona seleccionada, la lista de fichas se mantiene fresca (cada 2 s).
+            let now = ctx.input(|i| i.time);
+            if om.sel_zone.is_some() && now - om.entities_at > 2.0 {
+                om.entities = entity_index(&story.path);
+                om.entities_at = now;
+            }
             if om.auto.due(&ctx) {
                 let r = save_open(om);
                 om.auto.finish(&ctx, r);
@@ -1403,6 +1465,7 @@ fn run_history(om: &mut OpenMap, ctx: &Context, redo: bool) {
         om.zone_draft.clear();
         om.region_draft.clear();
         om.group_drag = None;
+        om.body_drag = None;
         om.marquee = None;
         let existing: Vec<u64> = om
             .multi
@@ -1707,6 +1770,67 @@ fn link_section(
     (changed, act)
 }
 
+/// Todas las fichas de Entidades de la historia como (`categoría/id`, nombre, categoría).
+fn entity_index(root: &Path) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for cat in project::load_categories(root) {
+        for e in project::list_entities(root, &cat.key) {
+            out.push((
+                format!("{}/{}", cat.key, e.id),
+                e.name,
+                crate::i18n::tr_dyn(&cat.label),
+            ));
+        }
+    }
+    out
+}
+
+/// Desplegable «Entidad vinculada» con el botón «Abrir ficha». Devuelve (cambió, abrir).
+fn entity_section(
+    ui: &mut Ui,
+    entities: &[(String, String, String)],
+    link: &mut Option<String>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut open = false;
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Entidad vinculada")).size(13.0));
+    let current = match link.as_deref() {
+        Some(k) => entities
+            .iter()
+            .find(|(key, _, _)| key == k)
+            .map(|(_, n, c)| format!("{n} · {c}"))
+            .unwrap_or_else(|| trf("{} (no encontrado)", &[&k])),
+        None => tr("Sin enlace").to_owned(),
+    };
+    ComboBox::from_id_salt("zone_entity")
+        .width((ui.available_width() - 8.0).max(80.0))
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(link.is_none(), tr("Sin enlace"))
+                .clicked()
+            {
+                *link = None;
+                changed = true;
+            }
+            for (key, name, cat) in entities {
+                let sel = link.as_deref() == Some(key.as_str());
+                if ui
+                    .selectable_label(sel, format!("{name} · {cat}"))
+                    .clicked()
+                {
+                    *link = Some(key.clone());
+                    changed = true;
+                }
+            }
+        });
+    if link.is_some() && ui.button(tr("Abrir ficha")).clicked() {
+        open = true;
+    }
+    (changed, open)
+}
+
 /// Crea un mapa en blanco con el estilo del actual y devuelve su nombre de archivo.
 fn create_submap(om: &mut OpenMap, name: &str, region: Rect) -> Result<String, String> {
     let dir = document::maps_dir(&om.root);
@@ -1729,16 +1853,38 @@ fn create_submap(om: &mut OpenMap, name: &str, region: Rect) -> Result<String, S
         n += 1;
     };
     let mut sub = MapDoc::new(&display, om.doc.style, Some(document::DEFAULT_WORLD));
-    let (paths_n, assets_n) = if om.submap_context && region.width() > 1.0 {
+    let with_context = om.submap_context && region.width() > 1.0;
+    let (paths_n, assets_n) = if with_context {
         sub.import_context(&om.doc, region)
     } else {
         (0, 0)
     };
+    let (mut zones_n, mut terrain_ok) = (0, false);
+    if with_context {
+        let (k, off) = sub.context_transform(region);
+        let (nz, nr) = sub.import_areas(&om.doc, region);
+        zones_n = nz + nr;
+        sub.textures = om.doc.textures;
+        sub.hour = om.doc.hour;
+        sub.shadows = om.doc.shadows;
+        let target = sub.size.unwrap_or(document::DEFAULT_WORLD);
+        let slug = story::sanitize_folder_name(&display);
+        if let Some(b) = &om.doc.base {
+            sub.base = Some(terrain::crop_base(
+                &om.root, &slug, b, region, k, off, target,
+            )?);
+        }
+        if om.terrain.has_paint() {
+            let buf = om.terrain.crop_to(region, k, off, target);
+            sub.terrain = buf.save(&brush::terrain_path(&dir.join(&file)))?;
+            terrain_ok = sub.terrain.is_some();
+        }
+    }
     sub.save(&dir.join(&file))?;
     om.others.push((file.clone(), display));
-    om.status = Some(if paths_n + assets_n > 0 {
+    om.status = Some(if paths_n + assets_n + zones_n > 0 || terrain_ok {
         format!(
-            "Sub-mapa creado con {paths_n} trazos y {assets_n} assets de referencia (capa bloqueada)."
+            "Sub-mapa creado con terreno, {zones_n} zonas, {paths_n} trazos y {assets_n} assets del área (capa de referencia bloqueada)."
         )
     } else {
         tr("Sub-mapa creado; usa «Entrar al mapa interior».").to_owned()
@@ -2303,6 +2449,20 @@ fn tool_tab(ui: &mut Ui, om: &mut OpenMap, lib: &AssetLibrary) {
             let (c, act) = link_section(ui, &om.others, &mut z.link, &mut om.submap_context);
             changed |= c;
             link_act = act;
+            let (ec, eopen) = entity_section(ui, &om.entities, &mut z.entity);
+            changed |= ec;
+            if eopen {
+                om.open_entity = z.entity.clone();
+            }
+            ui.add_space(8.0);
+            let zone_ref = project::ref_zone(
+                &om.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                z.id,
+            );
+            om.links.show(ui, &om.root, &zone_ref);
             sub_name = z.name.clone();
             sub_region = zone_rect(z).expand(zone_rect(z).size().max_elem() * 0.1);
             ui.horizontal(|ui| {
@@ -2824,8 +2984,12 @@ fn hit_test(
         }
     }
     if om.doc.zones_visible {
+        let tol = 8.0 / om.cam.zoom;
         for z in om.doc.zones.iter().rev() {
-            if zones::contains(&z.pts(), p) {
+            let pts = z.pts();
+            if zones::contains(&pts, p)
+                || zones::nearest_edge(&pts, p).is_some_and(|(_, _, d)| d <= tol)
+            {
                 return Some(Hit::Zone(z.id));
             }
         }
@@ -3474,6 +3638,7 @@ fn viewport(
                         om.zone_drag = None;
                         om.region_drag = None;
                         om.group_drag = None;
+                        om.body_drag = None;
                         om.marquee = None;
                         let (ctrl, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
                         if let Some((pid, idx)) = node_hit(om, rect, ps) {
@@ -3531,6 +3696,21 @@ fn viewport(
                                     .map(|a| pw - a.pos2()),
                                 _ => None,
                             };
+                            om.body_drag = match &hit {
+                                Some(Hit::Path(id)) => om
+                                    .doc
+                                    .path(*id)
+                                    .map(|p| (pw, BodyOrig::Path(*id, p.nodes.clone()))),
+                                Some(Hit::Zone(id)) => om
+                                    .doc
+                                    .zone(*id)
+                                    .map(|z| (pw, BodyOrig::Zone(*id, z.points.clone()))),
+                                Some(Hit::Region(id)) => om
+                                    .doc
+                                    .region(*id)
+                                    .map(|r| (pw, BodyOrig::Region(*id, r.points.clone()))),
+                                _ => None,
+                            };
                             om.select(hit);
                         }
                     }
@@ -3545,6 +3725,36 @@ fn viewport(
                         for (id, pos) in moves {
                             if let Some(a) = om.doc.asset_mut(id) {
                                 a.pos = pos;
+                            }
+                        }
+                        om.touch(ctx);
+                    }
+                    if let (Some((start, orig)), Some(p)) = (&om.body_drag, pointer_world) {
+                        let d = p - *start;
+                        let shift = |v: &[[f32; 2]]| -> Vec<[f32; 2]> {
+                            v.iter().map(|q| [q[0] + d.x, q[1] + d.y]).collect()
+                        };
+                        match orig {
+                            BodyOrig::Path(id, v) => {
+                                let nv = shift(v);
+                                let id = *id;
+                                if let Some(path) = om.doc.path_mut(id) {
+                                    path.nodes = nv;
+                                }
+                            }
+                            BodyOrig::Zone(id, v) => {
+                                let nv = shift(v);
+                                let id = *id;
+                                if let Some(z) = om.doc.zone_mut(id) {
+                                    z.points = nv;
+                                }
+                            }
+                            BodyOrig::Region(id, v) => {
+                                let nv = shift(v);
+                                let id = *id;
+                                if let Some(r) = om.doc.region_mut(id) {
+                                    r.points = nv;
+                                }
                             }
                         }
                         om.touch(ctx);
@@ -3588,6 +3798,7 @@ fn viewport(
                     om.zone_drag = None;
                     om.region_drag = None;
                     om.group_drag = None;
+                    om.body_drag = None;
                 }
 
                 let click_screen = resp.interact_pointer_pos();
@@ -3641,6 +3852,8 @@ fn viewport(
                                     om.touch(ctx);
                                 }
                             }
+                        } else if insert_vertex(om, ctx, pw) {
+                            // Doble clic sobre el borde de la zona / región / trazo: nuevo vértice.
                         } else {
                             // Elemento vinculado: entrar al mapa interior.
                             let link = hit_test(om, lib, tex, ctx, pw).and_then(|h| match h {
@@ -3655,8 +3868,6 @@ fn viewport(
                             });
                             if let Some(l) = link {
                                 om.nav = Some(Nav::Enter(l));
-                            } else {
-                                insert_vertex(om, ctx, pw);
                             }
                         }
                     }
@@ -3970,7 +4181,7 @@ fn viewport(
 }
 
 /// Doble clic sobre el borde del camino o la zona seleccionada: añade un nodo/vértice.
-fn insert_vertex(om: &mut OpenMap, ctx: &Context, pw: Pos2) {
+fn insert_vertex(om: &mut OpenMap, ctx: &Context, pw: Pos2) -> bool {
     if let Some(pid) = om.sel_path {
         let ins = om.doc.path(pid).and_then(|path| {
             let tol = path.width / 2.0 + 6.0 / om.cam.zoom;
@@ -3983,7 +4194,7 @@ fn insert_vertex(om: &mut OpenMap, ctx: &Context, pw: Pos2) {
                 path.nodes.insert(at, [pt.x, pt.y]);
                 om.touch(ctx);
             }
-            return;
+            return true;
         }
     }
     if let Some(rid) = om.sel_region {
@@ -3998,7 +4209,7 @@ fn insert_vertex(om: &mut OpenMap, ctx: &Context, pw: Pos2) {
                 r.points.insert(at, [pt.x, pt.y]);
                 om.touch(ctx);
             }
-            return;
+            return true;
         }
     }
     if let Some(zid) = om.sel_zone {
@@ -4012,9 +4223,11 @@ fn insert_vertex(om: &mut OpenMap, ctx: &Context, pw: Pos2) {
             if let Some(z) = om.doc.zone_mut(zid) {
                 z.points.insert(at, [pt.x, pt.y]);
                 om.touch(ctx);
+                return true;
             }
         }
     }
+    false
 }
 
 // ---------------------------------------------------------------------- iluminación
@@ -4219,22 +4432,26 @@ fn paint_scene(
                 })
                 .collect()
         };
-        for inner in [false, true] {
-            for (p, pts, look, sprite) in &screen {
-                match sprite {
-                    // Con PNG: el sprite se repite a lo largo del trazo (sin borde vectorial).
-                    Some((id, size)) => {
-                        if inner {
-                            let k = if p.kind == PathKind::Muralla {
-                                1.25
-                            } else {
-                                1.1
-                            };
-                            let w = p.width * cam.zoom * k;
-                            paths::paint_textured(&painter, pts, *id, *size, w, tint);
+        // Jerarquía dentro de la capa: ríos debajo, murallas en medio y caminos por encima
+        // (los caminos cruzan los ríos como puentes). Cada grupo funde sus propios cruces.
+        for group in [PathKind::Rio, PathKind::Muralla, PathKind::Camino] {
+            for inner in [false, true] {
+                for (p, pts, look, sprite) in screen.iter().filter(|(p, ..)| p.kind == group) {
+                    match sprite {
+                        // Con PNG: el sprite se repite a lo largo del trazo (sin borde vectorial).
+                        Some((id, size)) => {
+                            if inner {
+                                let k = if p.kind == PathKind::Muralla {
+                                    1.25
+                                } else {
+                                    1.1
+                                };
+                                let w = p.width * cam.zoom * k;
+                                paths::paint_textured(&painter, pts, *id, *size, w, tint);
+                            }
                         }
+                        None => paths::paint(&painter, pts, look, doc.style, cam.zoom, inner, 1.0),
                     }
-                    None => paths::paint(&painter, pts, look, doc.style, cam.zoom, inner, 1.0),
                 }
             }
         }

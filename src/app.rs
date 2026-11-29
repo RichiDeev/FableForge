@@ -21,15 +21,17 @@ pub enum Section {
     Lore,
     Entidades,
     Mapas,
+    Vinculos,
 }
 
 impl Section {
     /// Módulos que se desbloquean al abrir una historia.
-    pub const MODULES: [Section; 4] = [
+    pub const MODULES: [Section; 5] = [
         Section::Capitulos,
         Section::Lore,
         Section::Entidades,
         Section::Mapas,
+        Section::Vinculos,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Section {
             Section::Lore => tr("Lore y Cronología"),
             Section::Entidades => tr("Entidades"),
             Section::Mapas => tr("Mapas"),
+            Section::Vinculos => tr("Vínculos"),
         }
     }
 
@@ -49,6 +52,7 @@ impl Section {
             Section::Lore => Icon::Hourglass,
             Section::Entidades => Icon::Users,
             Section::Mapas => Icon::Map,
+            Section::Vinculos => Icon::Network,
         }
     }
 
@@ -56,7 +60,7 @@ impl Section {
         match self {
             Section::Inicio => "",
             Section::Capitulos => tr("Módulo Capítulos · Temporadas y editor Markdown (Etapa 2.2)"),
-            Section::Lore | Section::Entidades | Section::Mapas => "",
+            Section::Lore | Section::Entidades | Section::Mapas | Section::Vinculos => "",
         }
     }
 }
@@ -72,6 +76,11 @@ pub struct FableForgeApp {
     lore: LoreView,
     entities: EntitiesView,
     maps: MapsView,
+    links: crate::ui::links::LinksView,
+    /// Recargar el índice de vínculos al entrar a la vista.
+    links_fresh: bool,
+    shortcuts: crate::ui::shortcuts::Shortcuts,
+    search: crate::ui::search::Search,
 }
 
 impl FableForgeApp {
@@ -95,6 +104,10 @@ impl FableForgeApp {
             lore: LoreView::default(),
             entities: EntitiesView::default(),
             maps: MapsView::default(),
+            links: Default::default(),
+            links_fresh: true,
+            shortcuts: Default::default(),
+            search: Default::default(),
         }
     }
 }
@@ -131,16 +144,31 @@ impl eframe::App for FableForgeApp {
         if out.open_settings {
             self.settings_dialog.open(&self.settings);
         }
+        self.shortcuts.handle_keys(&ctx);
+        if out.open_help {
+            self.shortcuts.toggle();
+        }
+        let ctrl_k = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K));
+        if (out.open_search || ctrl_k) && !self.search.is_open() {
+            if let Some(story) = &self.story {
+                self.search.open(story, self.maps.zone_index());
+            }
+        }
         if out.close_story {
             self.flush_all();
             self.chapters = ChaptersView::default();
             self.lore = LoreView::default();
             self.entities = EntitiesView::default();
             self.maps = MapsView::default();
+            self.links = Default::default();
+            self.search = Default::default();
             self.story = None;
             self.section = Section::Inicio;
         }
 
+        if self.section != Section::Vinculos {
+            self.links_fresh = true;
+        }
         // Guarda al salir de cada módulo.
         if self.section != Section::Capitulos {
             self.chapters.flush();
@@ -165,6 +193,12 @@ impl eframe::App for FableForgeApp {
             self.entities.show(ui, story, &mut self.textures);
         } else if let (Some(story), Section::Mapas) = (&self.story, self.section) {
             self.maps.show(ui, story, &mut self.textures);
+        } else if let (Some(story), Section::Vinculos) = (&self.story, self.section) {
+            if self.links_fresh {
+                self.links.refresh(&story.path);
+                self.links_fresh = false;
+            }
+            self.links.show(ui, story);
         } else {
             egui::CentralPanel::default()
                 .frame(
@@ -223,6 +257,40 @@ impl eframe::App for FableForgeApp {
             self.story = Some(story);
             self.section = Section::Capitulos;
         }
+
+        // Saltos entre módulos: desde el buscador y desde el vínculo Zona → Entidad.
+        let target = self
+            .search
+            .show(&ctx)
+            .or_else(crate::ui::links::take_request);
+        if let Some(target) = target {
+            use crate::ui::search::Target;
+            match target {
+                Target::Chapter(p) => {
+                    self.section = Section::Capitulos;
+                    self.chapters.pending = Some(p);
+                }
+                Target::Lore(id) => {
+                    self.section = Section::Lore;
+                    self.lore.pending = Some(id);
+                }
+                Target::Entity { key, id } => {
+                    self.section = Section::Entidades;
+                    self.entities.pending = Some((key, id));
+                }
+                Target::Zone { map, id } => {
+                    self.section = Section::Mapas;
+                    self.maps.pending = Some((map, Some(id)));
+                }
+            }
+        }
+        if let Some(r) = self.maps.take_entity_request() {
+            if let Some((key, id)) = r.split_once('/') {
+                self.section = Section::Entidades;
+                self.entities.pending = Some((key.to_owned(), id.to_owned()));
+            }
+        }
+        self.shortcuts.show(&ctx);
 
         self.settings_dialog
             .show(&ctx, &mut self.settings, &mut self.textures);

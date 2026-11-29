@@ -25,6 +25,8 @@ const AVATAR: f32 = 44.0;
 pub struct Output {
     pub open_settings: bool,
     pub close_story: bool,
+    pub open_search: bool,
+    pub open_help: bool,
 }
 
 pub fn show(
@@ -38,6 +40,8 @@ pub fn show(
     let mut out = Output {
         open_settings: false,
         close_story: false,
+        open_search: false,
+        open_help: false,
     };
 
     let target = if story_open && !*collapsed {
@@ -108,10 +112,25 @@ pub fn show(
                     }
                     ui.add_space(4.0);
                 }
+                ui.add_space(6.0);
+                let search =
+                    nav_button(ui, Icon::Search, tr("Buscar (Ctrl+K)"), false, show_labels);
+                if search
+                    .clone()
+                    .on_hover_text(tr("Buscar (Ctrl+K)"))
+                    .clicked()
+                {
+                    out.open_search = true;
+                }
             }
 
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 profile_block(ui, user_name, avatar, show_labels, &mut out.open_settings);
+                ui.add_space(6.0);
+                let help = nav_button(ui, Icon::Help, tr("Guía y atajos (F1)"), false, show_labels);
+                if help.on_hover_text(tr("Guía y atajos (F1)")).clicked() {
+                    out.open_help = true;
+                }
             });
         });
 

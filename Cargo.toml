@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "FableForge — suite nativa de escritura creativa y mapas"
 license = "MIT OR Apache-2.0"
-authors = ["FableForge"]
+authors = ["RichiDeev"]
+repository = "https://github.com/RichiDeev/FableForge"
+readme = "README.md"
 
 [[bin]]
 name = "FableForge"
@@ -20,6 +22,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.18"
 dirs = "7"
+
+[build-dependencies]
+embed-resource = "2"
 
 [profile.release]
 lto = "thin"

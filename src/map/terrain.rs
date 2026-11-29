@@ -1,3 +1,4 @@
+// src/map/terrain.rs
 //! Generación de la base de terreno: imagen importada o máscara (oscuro = tierra, claro = agua).
 
 use std::path::Path;
@@ -100,6 +101,55 @@ pub fn make_base(
         file,
         size: [tw as f32, th as f32],
     })
+}
+
+/// Recorta la imagen base de un mapa para un submapa: `region` (mundo del mapa general) pasa a
+/// ocupar el área equivalente de un lienzo `target` (mapeo `destino = origen * k + off`).
+pub fn crop_base(
+    story: &Path,
+    slug: &str,
+    src: &BaseImage,
+    region: egui::Rect,
+    k: f32,
+    off: egui::Vec2,
+    target: [f32; 2],
+) -> Result<BaseImage, String> {
+    let path = project::media_file(story, MEDIA_MAPS, &src.file);
+    let img = image::open(&path)
+        .map_err(|e| format!("No se pudo leer la base '{}': {e}", path.display()))?
+        .to_rgba8();
+    let (sw, sh) = (img.width() as f32, img.height() as f32);
+    let (tw, th) = target_size(
+        target[0] as u32,
+        target[1] as u32,
+        Some([MAX_SIDE, MAX_SIDE]),
+    );
+    let (tw, th) = (
+        tw.min(target[0] as u32).max(1),
+        th.min(target[1] as u32).max(1),
+    );
+    let (sx, sy) = (target[0] / tw as f32, target[1] / th as f32);
+    let mut out = RgbaImage::new(tw, th);
+    for y in 0..th {
+        for x in 0..tw {
+            let w = (egui::pos2((x as f32 + 0.5) * sx, (y as f32 + 0.5) * sy) - off) / k;
+            if !region.contains(w) {
+                continue;
+            }
+            let (px, py) = (
+                (w.x / src.size[0] * sw).clamp(0.0, sw - 1.0) as u32,
+                (w.y / src.size[1] * sh).clamp(0.0, sh - 1.0) as u32,
+            );
+            out.put_pixel(x, y, *img.get_pixel(px, py));
+        }
+    }
+    let dir = project::media_dir(story, MEDIA_MAPS);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("No se pudo crear la carpeta de medios: {e}"))?;
+    let file = format!("{slug}_base.png");
+    out.save_with_format(dir.join(&file), image::ImageFormat::Png)
+        .map_err(|e| format!("No se pudo guardar la base del submapa: {e}"))?;
+    Ok(BaseImage { file, size: target })
 }
 
 #[cfg(test)]

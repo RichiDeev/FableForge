@@ -45,6 +45,9 @@ pub struct EntitiesView {
     auto: Autosave,
     dialog: Option<Dialog>,
     error: Option<String>,
+    /// Ficha a abrir (`categoría`, `id`) al mostrar la vista (búsqueda global o zonas del mapa).
+    pub pending: Option<(String, String)>,
+    links: crate::ui::links::LinkEditor,
 }
 
 impl Default for EntitiesView {
@@ -59,6 +62,8 @@ impl Default for EntitiesView {
             auto: Autosave::default(),
             dialog: None,
             error: None,
+            pending: None,
+            links: Default::default(),
         }
     }
 }
@@ -140,6 +145,13 @@ impl EntitiesView {
         let ctx = ui.ctx().clone();
         if self.root.as_deref() != Some(story.path.as_path()) {
             self.reset(story);
+        }
+        if let Some((key, id)) = self.pending.take() {
+            self.cats = project::load_categories(&story.path);
+            if let Some(cat) = self.cats.iter().find(|c| c.key == key).cloned() {
+                self.set_tab(cat);
+                self.select(&id);
+            }
         }
         if self.auto.due(&ctx) {
             if let (Some(root), Some(id), Some(ent)) = (&self.root, &self.selected, &self.ent) {
@@ -360,6 +372,11 @@ impl EntitiesView {
                             ui.set_width(w - 80.0);
                             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                 changed |= ficha(ui, &cat, ent, root, tex, &mut img_error);
+                                ui.add_space(18.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                self.links
+                                    .show(ui, root, &project::ref_entity(&cat.key, &id));
                             });
                         });
                     ui.add_space(40.0);

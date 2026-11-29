@@ -60,6 +60,8 @@ pub struct LoreView {
     newest_top: bool,
     dialog: Option<Dialog>,
     error: Option<String>,
+    /// Evento a abrir al mostrar la vista (salto desde el buscador global).
+    pub pending: Option<String>,
 }
 
 impl Default for LoreView {
@@ -75,6 +77,7 @@ impl Default for LoreView {
             newest_top: true,
             dialog: None,
             error: None,
+            pending: None,
         }
     }
 }
@@ -165,6 +168,10 @@ impl LoreView {
         let ctx = ui.ctx().clone();
         if self.root.as_deref() != Some(story.path.as_path()) {
             self.reset(story);
+        }
+        if let Some(f) = self.pending.take() {
+            self.refresh();
+            self.select(&f);
         }
         if self.auto.due(&ctx) {
             self.flush_with(&ctx);

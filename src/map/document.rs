@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::map::brush::{TerrainBuffer, TerrainPatch, TerrainRef};
 use crate::map::paths::{PathKind, VPath};
-use crate::map::zones::Zone;
+use crate::map::zones::{self, Zone};
 use crate::story::MAPS_DIR;
 
 pub const MAP_EXT: &str = ".ffmap.json";
@@ -453,10 +453,53 @@ impl MapDoc {
     /// Copia como referencia lo que hay en `region` de `src` (el mapa general): ríos, caminos,
     /// murallas y assets. Se reescala (proporcional) para que `region` llene este mapa y todo va a
     /// una capa nueva y bloqueada. Devuelve `(trazos, assets)` copiados.
-    pub fn import_context(&mut self, src: &MapDoc, region: egui::Rect) -> (usize, usize) {
+    /// Escala y traslación que llevan `region` del mapa general a este mapa:
+    /// `destino = origen * k + off`.
+    pub fn context_transform(&self, region: egui::Rect) -> (f32, egui::Vec2) {
         let target = self.size.unwrap_or(DEFAULT_WORLD);
         let k = (target[0] / region.width().max(1.0)).min(target[1] / region.height().max(1.0));
         let off = pos2(target[0] / 2.0, target[1] / 2.0) - region.center().to_vec2() * k;
+        (k, off.to_vec2())
+    }
+
+    /// Copia (recortadas y reescaladas) las zonas y regiones vectoriales que tocan `region`.
+    /// Los vínculos a otros mapas no se copian. Devuelve `(zonas, regiones)`.
+    pub fn import_areas(&mut self, src: &MapDoc, region: egui::Rect) -> (usize, usize) {
+        let (k, off) = self.context_transform(region);
+        let map = |p: Pos2| pos2(p.x * k + off.x, p.y * k + off.y);
+        let (mut nz, mut nr) = (0, 0);
+        for z in &src.zones {
+            let clipped = zones::clip_polygon(&z.pts(), region);
+            if clipped.len() < 3 {
+                continue;
+            }
+            let pts: Vec<Pos2> = clipped.into_iter().map(map).collect();
+            let id = self.add_zone(&z.name, &pts, z.color);
+            if let Some(n) = self.zone_mut(id) {
+                n.relief = z.relief;
+                n.entity = z.entity.clone();
+            }
+            nz += 1;
+        }
+        for r in &src.regions {
+            let clipped = zones::clip_polygon(&r.pts(), region);
+            if clipped.len() < 3 {
+                continue;
+            }
+            let pts: Vec<Pos2> = clipped.into_iter().map(map).collect();
+            let id = self.add_region(&r.name, &pts, r.color);
+            if let Some(n) = self.region_mut(id) {
+                n.border = r.border;
+                n.border_color = r.border_color;
+                n.border_width = (r.border_width * k).max(0.5);
+            }
+            nr += 1;
+        }
+        (nz, nr)
+    }
+
+    pub fn import_context(&mut self, src: &MapDoc, region: egui::Rect) -> (usize, usize) {
+        let (k, off) = self.context_transform(region);
         let map = |p: Pos2| pos2(p.x * k + off.x, p.y * k + off.y);
 
         let mut runs: Vec<(&VPath, Vec<Pos2>)> = Vec::new();
@@ -650,6 +693,7 @@ impl MapDoc {
             color,
             link: None,
             relief: 0.0,
+            entity: None,
         });
         id
     }
@@ -747,9 +791,8 @@ impl MapDoc {
                 .map_err(|e| format!("No se pudo crear la carpeta de mapas: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).map_err(|e| format!("No se pudo guardar el mapa: {e}"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("No se pudo guardar el mapa: {e}"))
+        crate::storage::write_with_backup(path, &json)
+            .map_err(|e| format!("No se pudo guardar el mapa: {e}"))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -1001,6 +1044,30 @@ fn clip_segment(a: Pos2, b: Pos2, r: egui::Rect) -> Option<(Pos2, Pos2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_areas_clips_and_scales_zones_and_regions() {
+        let mut src = MapDoc::new("General", MapStyle::Atlas, Some([2000.0, 1400.0]));
+        let sq = |a: f32, b: f32| vec![pos2(a, a), pos2(b, a), pos2(b, b), pos2(a, b)];
+        let z = src.add_zone("Ciudad", &sq(100.0, 300.0), [1, 2, 3]);
+        src.zone_mut(z).unwrap().entity = Some("personajes/x".into());
+        src.add_zone("Lejos", &sq(1500.0, 1600.0), [1, 2, 3]);
+        src.add_region("Lago", &sq(150.0, 250.0), [9, 9, 9]);
+        let region = egui::Rect::from_min_max(pos2(200.0, 200.0), pos2(400.0, 400.0));
+        let mut sub = MapDoc::new("Sub", MapStyle::Atlas, Some([2000.0, 1400.0]));
+        let (nz, nr) = sub.import_areas(&src, region);
+        assert_eq!((nz, nr), (1, 1), "solo lo que toca el área");
+        assert_eq!(sub.zones[0].name, "Ciudad");
+        assert_eq!(sub.zones[0].entity.as_deref(), Some("personajes/x"));
+        assert!(sub.zones[0].link.is_none());
+        let (k, off) = sub.context_transform(region);
+        let a = zones::signed_area(&sub.zones[0].pts()).abs();
+        // Recorte: 100×100 del mundo original, escalado por k².
+        assert!(
+            (a - 100.0 * 100.0 * k * k).abs() < 1.0,
+            "área {a}, k {k}, off {off:?}"
+        );
+    }
 
     #[test]
     fn save_load_roundtrip_and_layers() {

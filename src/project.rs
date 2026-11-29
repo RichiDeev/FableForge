@@ -807,9 +807,192 @@ pub fn delete_entity(story: &Path, key: &str, id: &str) -> Result<(), String> {
         .map_err(|e| format!("No se pudo eliminar la ficha: {e}"))
 }
 
+// ---------------------------------------------------------------------- vínculos
+
+pub const LINKS_FILE: &str = "vinculos.json";
+
+/// Relación dirigida `from -> to` con etiqueta opcional ("Portador de", "Ubicado en"…).
+///
+/// Los extremos son referencias en texto: `e:<categoría>/<id>` (entidad), `c:<ruta relativa>`
+/// (capítulo) y `z:<mapa>#<id>` (zona de un mapa).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+}
+
+/// Vínculos de la historia y posición de cada nodo en la vista de nodos.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkStore {
+    pub links: Vec<Link>,
+    pub positions: std::collections::BTreeMap<String, [f32; 2]>,
+}
+
+impl LinkStore {
+    /// Añade un vínculo. `false` si es inválido (mismo extremo, vacío) o ya existe igual.
+    pub fn add(&mut self, from: &str, to: &str, label: &str) -> bool {
+        let link = Link {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            label: label.trim().to_owned(),
+        };
+        if link.from.is_empty() || link.to.is_empty() || link.from == link.to {
+            return false;
+        }
+        if self.links.contains(&link) {
+            return false;
+        }
+        self.links.push(link);
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.links.len() {
+            self.links.remove(index);
+        }
+    }
+
+    /// Índices de los vínculos que tocan `r` (como origen o destino).
+    pub fn touching(&self, r: &str) -> Vec<usize> {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.from == r || l.to == r)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Quita los vínculos y posiciones cuyos extremos ya no existen.
+    pub fn prune(&mut self, alive: &std::collections::HashSet<String>) {
+        self.links
+            .retain(|l| alive.contains(&l.from) && alive.contains(&l.to));
+        self.positions.retain(|k, _| alive.contains(k));
+    }
+}
+
+pub fn load_links(story: &Path) -> LinkStore {
+    fs::read_to_string(story.join(LINKS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_links(story: &Path, store: &LinkStore) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    crate::storage::write_with_backup(&story.join(LINKS_FILE), &json)
+        .map_err(|e| format!("No se pudo guardar {LINKS_FILE}: {e}"))
+}
+
+pub fn ref_entity(key: &str, id: &str) -> String {
+    format!("e:{key}/{id}")
+}
+
+pub fn ref_chapter(story: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(story).unwrap_or(path);
+    format!("c:{}", rel.to_string_lossy().replace('\\', "/"))
+}
+
+pub fn ref_zone(map_file: &str, id: u64) -> String {
+    format!("z:{map_file}#{id}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NodeKind {
+    Entity,
+    Chapter,
+    Zone,
+}
+
+impl NodeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeKind::Entity => tr("Entidad"),
+            NodeKind::Chapter => tr("Capítulo"),
+            NodeKind::Zone => tr("Zona"),
+        }
+    }
+}
+
+/// Elemento que puede vincularse.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub r: String,
+    pub kind: NodeKind,
+    pub label: String,
+    /// Contexto: categoría, temporada o mapa.
+    pub sub: String,
+}
+
+/// Todos los elementos vinculables de la historia (entidades, capítulos y zonas de mapas).
+pub fn all_nodes(story: &Path) -> Vec<Node> {
+    let mut out = Vec::new();
+    for cat in load_categories(story) {
+        for e in list_entities(story, &cat.key) {
+            out.push(Node {
+                r: ref_entity(&cat.key, &e.id),
+                kind: NodeKind::Entity,
+                label: e.name,
+                sub: crate::i18n::tr_dyn(&cat.label),
+            });
+        }
+    }
+    for season in list_seasons(story) {
+        for ch in season.chapters {
+            out.push(Node {
+                r: ref_chapter(story, &ch.path),
+                kind: NodeKind::Chapter,
+                label: ch.name,
+                sub: season.name.clone(),
+            });
+        }
+    }
+    for m in crate::map::document::list_maps(story) {
+        let file = m
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Ok(doc) = crate::map::document::MapDoc::load(&m.path) {
+            for z in &doc.zones {
+                out.push(Node {
+                    r: ref_zone(&file, z.id),
+                    kind: NodeKind::Zone,
+                    label: z.name.clone(),
+                    sub: m.name.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_store_rules() {
+        let mut st = LinkStore::default();
+        assert!(st.add("e:a/1", "e:b/2", "  Portador de "));
+        assert!(!st.add("e:a/1", "e:b/2", "Portador de"), "duplicado");
+        assert!(!st.add("e:a/1", "e:a/1", ""), "a sí mismo");
+        assert!(st.add("e:b/2", "z:m#3", ""));
+        assert_eq!(st.links[0].label, "Portador de");
+        assert_eq!(st.touching("e:b/2"), vec![0, 1]);
+        st.positions.insert("e:zzz".into(), [1.0, 2.0]);
+        let alive: std::collections::HashSet<String> =
+            ["e:a/1", "e:b/2"].iter().map(|s| s.to_string()).collect();
+        st.prune(&alive);
+        assert_eq!(st.links.len(), 1);
+        assert!(st.positions.is_empty());
+        let dir = tmp("links");
+        save_links(&dir, &st).unwrap();
+        assert_eq!(load_links(&dir).links, st.links);
+        let _ = fs::remove_dir_all(dir);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ff_proj_{name}_{}", std::process::id()));

@@ -119,7 +119,7 @@ impl Story {
 
 fn write_meta(dir: &Path, meta: &StoryMeta) -> Result<(), String> {
     let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    fs::write(dir.join(STORY_FILE), json)
+    crate::storage::write_with_backup(&dir.join(STORY_FILE), &json)
         .map_err(|e| format!("No se pudo escribir {STORY_FILE}: {e}"))
 }
 

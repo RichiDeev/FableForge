@@ -1,4 +1,7 @@
+# .gitignore
 /target
-cargo.lock
-*.exe
-.env
+/dist
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db

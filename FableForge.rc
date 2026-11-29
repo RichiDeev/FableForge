@@ -1,0 +1,30 @@
+// FableForge.rc
+// Recursos de Windows: ícono del ejecutable e información de versión.
+
+1 ICON "assets/app_icon/FableForge-app_icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x4
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "RichiDeev"
+            VALUE "FileDescription", "FableForge"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "FableForge"
+            VALUE "OriginalFilename", "FableForge.exe"
+            VALUE "ProductName", "FableForge"
+            VALUE "ProductVersion", "0.1.0"
+            VALUE "LegalCopyright", "MIT (c) 2026 RichiDeev"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

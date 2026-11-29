@@ -85,11 +85,21 @@ pub struct ChaptersView {
     expanded: HashSet<PathBuf>,
     explorer_open: bool,
     current: Option<Open>,
+    links: crate::ui::links::LinkEditor,
     mode: Mode,
     font: FontChoice,
     size: u32,
     dialog: Option<Dialog>,
     error: Option<String>,
+    export: Option<ExportDialog>,
+    /// Capítulo a abrir al mostrar la vista (salto desde el buscador global).
+    pub pending: Option<PathBuf>,
+}
+
+struct ExportDialog {
+    opts: crate::export::Options,
+    error: Option<String>,
+    done: Option<PathBuf>,
 }
 
 impl Default for ChaptersView {
@@ -100,11 +110,14 @@ impl Default for ChaptersView {
             expanded: HashSet::new(),
             explorer_open: true,
             current: None,
+            links: Default::default(),
             mode: Mode::Edit,
             font: FontChoice::Serif,
             size: 16,
             dialog: None,
             error: None,
+            export: None,
+            pending: None,
         }
     }
 }
@@ -252,6 +265,13 @@ impl ChaptersView {
         if self.root.as_deref() != Some(story.path.as_path()) {
             self.reset(story);
         }
+        if let Some(p) = self.pending.take() {
+            self.refresh();
+            if let Some(parent) = p.parent() {
+                self.expanded.insert(parent.to_path_buf());
+            }
+            self.open_chapter(p);
+        }
         let now = ctx.input(|i| i.time);
         self.autosave(&ctx, now);
 
@@ -281,6 +301,7 @@ impl ChaptersView {
             });
 
         self.show_dialog(&ctx);
+        self.show_export(&ctx, story);
     }
 
     // ------------------------------------------------------------------ explorador
@@ -304,6 +325,22 @@ impl ChaptersView {
                 }
             });
         });
+        ui.add_space(6.0);
+        if ui
+            .add_sized(
+                [ui.available_width(), 26.0],
+                Button::new(tr("Exportar historia (.md / .txt)")).truncate(),
+            )
+            .on_hover_text(tr("Compila temporadas y capítulos en un solo archivo"))
+            .clicked()
+        {
+            self.flush();
+            self.export = Some(ExportDialog {
+                opts: crate::export::Options::default(),
+                error: None,
+                done: None,
+            });
+        }
         ui.add_space(8.0);
 
         let current_path = self.current.as_ref().map(|o| o.path.clone());
@@ -496,6 +533,10 @@ impl ChaptersView {
         };
 
         let (mode, font, size) = (self.mode, self.font, self.size as f32);
+        let link_ref = self
+            .root
+            .as_ref()
+            .map(|r| (r.clone(), crate::project::ref_chapter(r, &open.path)));
         let card = ui.visuals().extreme_bg_color;
         let border = ui.visuals().window_stroke.color;
 
@@ -538,6 +579,20 @@ impl ChaptersView {
                                 }
                             }
                         });
+                    if let Some((root, r)) = &link_ref {
+                        ui.add_space(14.0);
+                        Frame::new()
+                            .fill(card)
+                            .stroke(Stroke::new(1.0, border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(48, 20))
+                            .show(ui, |ui| {
+                                ui.set_width(w - 96.0);
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    self.links.show(ui, root, r);
+                                });
+                            });
+                    }
                     ui.add_space(110.0);
                 });
             });
@@ -837,6 +892,80 @@ impl ChaptersView {
         }
         if !cancel {
             self.dialog = Some(d);
+        }
+    }
+
+    fn show_export(&mut self, ctx: &Context, story: &Story) {
+        let Some(mut d) = self.export.take() else {
+            return;
+        };
+        let mut close = false;
+        let modal = Modal::new(Id::unique("export_dialog")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(
+                RichText::new(tr("Exportar historia (.md / .txt)"))
+                    .family(theme::serif())
+                    .size(24.0),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(tr(
+                    "Se compilan en orden las temporadas y capítulos. Elige .md (Markdown) o .txt (texto plano) al guardar.",
+                ))
+                .size(13.0)
+                .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(8.0);
+            ui.checkbox(&mut d.opts.timeline, tr("Incluir la cronología (lore)"));
+            ui.checkbox(&mut d.opts.entities, tr("Incluir el compendio de entidades"));
+            if let Some(e) = &d.error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(e).size(12.5).color(ERROR_COLOR));
+            }
+            if let Some(p) = &d.done {
+                ui.add_space(6.0);
+                ui.label(RichText::new(trf("Exportado en {}", &[&p.display()])).size(12.5));
+            }
+            ui.add_space(16.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let accent = ui.visuals().selection.bg_fill;
+                let on_accent = ui.visuals().selection.stroke.color;
+                let b = Button::new(
+                    RichText::new(tr("Exportar…")).color(on_accent).size(14.0),
+                )
+                .fill(accent)
+                .stroke(Stroke::new(1.0, accent))
+                .min_size(Vec2::new(120.0, 32.0));
+                if ui.add(b).clicked() {
+                    let base = crate::story::sanitize_folder_name(&story.meta.title);
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Markdown", &["md"])
+                        .add_filter("Texto", &["txt"])
+                        .set_file_name(format!("{base}.md"))
+                        .save_file()
+                    {
+                        match crate::export::export_story(story, &path, d.opts) {
+                            Ok(()) => {
+                                d.error = None;
+                                d.done = Some(path);
+                            }
+                            Err(e) => d.error = Some(e),
+                        }
+                    }
+                }
+                if ui
+                    .add(Button::new(tr("Cerrar")).min_size(Vec2::new(90.0, 32.0)))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+        if modal.should_close() {
+            close = true;
+        }
+        if !close {
+            self.export = Some(d);
         }
     }
 

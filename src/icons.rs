@@ -65,6 +65,9 @@ pub enum Icon {
     Sun,
     Wall,
     Region,
+    Search,
+    Help,
+    Network,
 }
 
 impl Icon {
@@ -115,6 +118,9 @@ impl Icon {
             Icon::Sun => "bytes://icons/sun.svg",
             Icon::Wall => "bytes://icons/brick-wall.svg",
             Icon::Region => "bytes://icons/region.svg",
+            Icon::Search => "bytes://icons/search.svg",
+            Icon::Help => "bytes://icons/circle-help.svg",
+            Icon::Network => "bytes://icons/network.svg",
         }
     }
 
@@ -237,6 +243,13 @@ impl Icon {
             ),
             Icon::Region => svg!(
                 r#"<path d="M4 13c-1-5 3-9 8-9s9 3 8 8c-1 4-4 8-9 8s-6-3-7-7z"/><circle cx="4" cy="13" r="1.4"/><circle cx="12" cy="4" r="1.4"/><circle cx="20" cy="12" r="1.4"/><circle cx="11" cy="20" r="1.4"/>"#
+            ),
+            Icon::Search => svg!(r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#),
+            Icon::Help => svg!(
+                r#"<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#
+            ),
+            Icon::Network => svg!(
+                r#"<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>"#
             ),
             Icon::Sun => svg!(
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#

@@ -104,6 +104,27 @@ impl Settings {
     }
 }
 
+/// Escribe `data` en `path` de forma atómica. Si el archivo ya existe y es un JSON válido, su
+/// contenido anterior se copia a `<archivo>.bak` antes de sobrescribirlo (protege el progreso
+/// frente a cierres inesperados). Si el contenido no cambia, no toca el disco.
+pub fn write_with_backup(path: &Path, data: &str) -> std::io::Result<()> {
+    if let Ok(old) = fs::read_to_string(path) {
+        if old == data {
+            return Ok(());
+        }
+        if serde_json::from_str::<serde_json::Value>(&old).is_ok() {
+            let mut bak = path.as_os_str().to_owned();
+            bak.push(".bak");
+            let _ = fs::write(PathBuf::from(bak), &old);
+        }
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)
+}
+
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -138,9 +159,67 @@ pub fn import_avatar(src: &Path) -> Result<(), String> {
         .map_err(|e| format!("No se pudo guardar el avatar: {e}"))
 }
 
+/// Elimina la carpeta de una historia. Seguridad: debe ser una subcarpeta directa de `root`
+/// que contenga `story.json`; nunca borra la raíz ni rutas ajenas.
+pub fn delete_story_dir(root: &Path, story: &Path) -> Result<(), String> {
+    let root_c = root.canonicalize().map_err(|e| e.to_string())?;
+    let story_c = story.canonicalize().map_err(|e| e.to_string())?;
+    if story_c.parent() != Some(root_c.as_path()) {
+        return Err("La carpeta no pertenece a la carpeta de historias.".to_owned());
+    }
+    if !story_c.join(crate::story::STORY_FILE).is_file() {
+        return Err("La carpeta no parece una historia de FableForge.".to_owned());
+    }
+    std::fs::remove_dir_all(&story_c).map_err(|e| format!("No se pudo eliminar: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_story_is_guarded() {
+        let root = std::env::temp_dir().join(format!("ff_del_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let st = root.join("Hist");
+        std::fs::create_dir_all(&st).unwrap();
+        let other = root.join("Otra");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(delete_story_dir(&root, &root).is_err());
+        assert!(delete_story_dir(&root, &other).is_err(), "sin story.json");
+        std::fs::write(st.join("story.json"), "{}").unwrap();
+        assert!(delete_story_dir(&root, &st).is_ok());
+        assert!(!st.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_is_created_only_from_valid_previous_and_skips_identical() {
+        let dir = std::env::temp_dir().join(format!("ff_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("story.json");
+        let bak = dir.join("story.json.bak");
+
+        write_with_backup(&f, r#"{"a":1}"#).unwrap();
+        assert!(!bak.exists(), "archivo nuevo: sin .bak");
+
+        write_with_backup(&f, r#"{"a":1}"#).unwrap();
+        assert!(!bak.exists(), "contenido idéntico: no se reescribe");
+
+        write_with_backup(&f, r#"{"a":2}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), r#"{"a":1}"#);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), r#"{"a":2}"#);
+
+        std::fs::write(&f, "{corrupto").unwrap();
+        write_with_backup(&f, r#"{"a":3}"#).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&bak).unwrap(),
+            r#"{"a":1}"#,
+            "un original inválido no pisa el respaldo bueno"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn language_defaults_and_roundtrips() {

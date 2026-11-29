@@ -597,6 +597,60 @@ impl TerrainBuffer {
         self.dirty = true;
     }
 
+    // ------------------------------------------------------------------ recorte
+
+    fn px_at(&self, sx: i32, sy: i32) -> Color32 {
+        self.chunks
+            .get(&(chunk_of(sx), chunk_of(sy)))
+            .map_or(Color32::TRANSPARENT, |c| {
+                c.px[sy.rem_euclid(CHUNK as i32) as usize * CHUNK
+                    + sx.rem_euclid(CHUNK as i32) as usize]
+            })
+    }
+
+    /// ¿Hay algún píxel pintado?
+    pub fn has_paint(&self) -> bool {
+        self.chunks.values().any(|c| c.px.iter().any(|p| p.a() > 0))
+    }
+
+    /// Copia `region` (mundo) a un buffer nuevo de `bounds`, reescalada por `k` y trasladada
+    /// por `off` (mismo mapeo que usan los trazos y assets del submapa).
+    pub fn crop_to(
+        &self,
+        region: Rect,
+        k: f32,
+        off: egui::Vec2,
+        bounds: [f32; 2],
+    ) -> TerrainBuffer {
+        let mut out = TerrainBuffer::new(Some(bounds));
+        let lo = region.min.to_vec2() * k + off;
+        let hi = region.max.to_vec2() * k + off;
+        let x0 = ((lo.x.max(0.0) * SS) as i32).max(0);
+        let y0 = ((lo.y.max(0.0) * SS) as i32).max(0);
+        let x1 = ((hi.x.min(bounds[0]) * SS).ceil() as i32).max(x0);
+        let y1 = ((hi.y.min(bounds[1]) * SS).ceil() as i32).max(y0);
+        for dy in y0..y1 {
+            for dx in x0..x1 {
+                let w = (pos2((dx as f32 + 0.5) / SS, (dy as f32 + 0.5) / SS) - off) / k;
+                if !region.contains(w) {
+                    continue;
+                }
+                let c = self.px_at((w.x * SS).floor() as i32, (w.y * SS).floor() as i32);
+                if c.a() == 0 {
+                    continue;
+                }
+                let chunk = out
+                    .chunks
+                    .entry((chunk_of(dx), chunk_of(dy)))
+                    .or_insert_with(Chunk::new);
+                chunk.px[dy.rem_euclid(CHUNK as i32) as usize * CHUNK
+                    + dx.rem_euclid(CHUNK as i32) as usize] = c;
+            }
+        }
+        out.dirty = true;
+        out
+    }
+
     // ------------------------------------------------------------------ GPU
 
     /// Sube a la GPU los chunks modificados.
@@ -735,6 +789,29 @@ impl TerrainBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_to_moves_and_scales_paint() {
+        let mut t = TerrainBuffer::new(Some([600.0, 400.0]));
+        let p = params(6.0, false);
+        t.begin_stroke();
+        t.stroke_to(pos2(300.0, 200.0), &p);
+        t.end_stroke();
+        let region = Rect::from_min_max(pos2(200.0, 100.0), pos2(400.0, 300.0));
+        // k = 2 → el centro (300,200) cae en (400,300) con off = (-200,-100)... = c*k+off.
+        let off = egui::vec2(-200.0, -100.0);
+        let c = t.crop_to(region, 2.0, off, [800.0, 600.0]);
+        assert!(c.has_paint());
+        assert!(c.alpha_at(400, 300) > 200);
+        assert_eq!(c.alpha_at(100, 100), 0);
+        let none = t.crop_to(
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(50.0, 50.0)),
+            1.0,
+            egui::Vec2::ZERO,
+            [600.0, 400.0],
+        );
+        assert!(!none.has_paint());
+    }
 
     fn params(radius: f32, erase: bool) -> BrushParams {
         BrushParams {
