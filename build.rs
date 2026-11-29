@@ -7,8 +7,7 @@ fn main() {
 
     #[cfg(windows)]
     {
-        embed_resource::compile("FableForge.rc", embed_resource::NONE)
-            .manifest_optional()
-            .expect("no se pudo incrustar el ícono de FableForge");
+        // embed-resource 2.x: `compile` devuelve `()` y aborta el build si falla.
+        embed_resource::compile("FableForge.rc", embed_resource::NONE);
     }
 }
