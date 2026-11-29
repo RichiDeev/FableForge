@@ -4,8 +4,8 @@
 
 **EN** — A 100 % native desktop suite (Rust + egui, no WebView) for fiction writers: Markdown editor, lore & timeline, entity sheets and a Maps module with its own drawing engine. Local-first: your stories are plain folders with real files (Markdown and JSON), no database.
 
-- Discord: _próximamente / coming soon_ — https://discord.gg/TU-INVITACION
-- itch.io: _próximamente / coming soon_ — https://TU-USUARIO.itch.io/fableforge
+- Discord: _próximamente / coming soon_
+- itch.io: _próximamente / coming soon_
 
 ---
 
